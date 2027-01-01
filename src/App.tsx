@@ -371,25 +371,38 @@ export function App() {
       if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || (t instanceof HTMLElement && t.isContentEditable)) return;
       if (tab !== "ticker") return;
       e.preventDefault();
-      boardSearchRef.current?.focus();
+      boardSearchRef.current?.select();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [tab]);
   const [boardMine, setBoardMine] = useState(false);
+  const boardRequest = useRef(0);
+  const [submitted, setSubmitted] = useState<{ query: string; launcher?: Address }>({ query: "" });
+  const boardDraft = boardQuery.trim().slice(0, 64);
+  const launcher = boardMine ? myAddress : undefined;
+  const draftChanged = submitted.query !== boardDraft || submitted.launcher !== launcher;
 
   const loadBoard = useCallback(
-    async (cursor: string | null, append: boolean) => {
+    async (cursor: string | null, append: boolean, filters = { query: boardDraft, launcher }) => {
+      const request = ++boardRequest.current;
       setBoardLoading(true);
       setBoardError(null);
+      if (!append) {
+        setSubmitted(filters);
+        setBoard([]);
+        setBoardCursor(null);
+        setBoardIncomplete(false);
+      }
       try {
         const client = createReadLaunchClient(rpcUrl);
         const page = await client.index.launches({
           limit: 30,
           ...(cursor ? { cursor } : {}),
-          ...(boardQuery.trim() ? { q: boardQuery.trim().slice(0, 64) } : {}),
-          ...(boardMine && myAddress ? { launcher: myAddress } : {}),
+          ...(filters.query ? { q: filters.query } : {}),
+          ...(filters.launcher ? { launcher: filters.launcher } : {}),
         });
+        if (request !== boardRequest.current) return;
         setBoard((prev) => {
           // Pages can overlap when new launches land between fetches; rows
           // are keyed by token address, so drop any already shown.
@@ -400,13 +413,20 @@ export function App() {
         setBoardCursor(page.nextCursor);
         setBoardIncomplete(Boolean(page.incomplete));
       } catch (err) {
-        setBoardError(tradeErrorMessage(err));
+        if (request === boardRequest.current) setBoardError(tradeErrorMessage(err));
       } finally {
-        setBoardLoading(false);
+        if (request === boardRequest.current) setBoardLoading(false);
       }
     },
-    [rpcUrl, boardQuery, boardMine, myAddress],
+    [rpcUrl, boardDraft, launcher],
   );
+
+  const showAllCoins = () => {
+    setBoardMine(false);
+    setBoardQuery("");
+    boardSearchRef.current?.focus();
+    void loadBoard(null, false, { query: "", launcher: undefined });
+  };
 
   useEffect(() => {
     if (tab === "ticker" && board.length === 0) void loadBoard(null, false);
@@ -1161,6 +1181,11 @@ export function App() {
               <div className="t99-row" style={{ marginBottom: 8 }}>
                 <input
                   ref={boardSearchRef}
+                  type="search"
+                  maxLength={64}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className="t99-input t99-grow"
                   placeholder="Search name, symbol, or paste a token address…  ( / )"
                   aria-label="Search coins"
@@ -1169,41 +1194,48 @@ export function App() {
                   value={boardQuery}
                   onChange={(e) => setBoardQuery(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") void loadBoard(null, false);
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) void loadBoard(null, false);
                   }}
                 />
-                <button type="button" className="t99-btn navy" disabled={boardLoading} onClick={() => void loadBoard(null, false)}>
+                <button type="button" className="t99-btn navy" disabled={boardLoading && !draftChanged} onClick={() => void loadBoard(null, false)}>
                   SEARCH
                 </button>
-                <label className="t99-row" style={{ gap: 4 }}>
-                  <input type="checkbox" checked={boardMine} onChange={(e) => setBoardMine(e.target.checked)} />
-                  MY LAUNCHES
-                </label>
+                {myAddress && (
+                  <label className="t99-row" style={{ gap: 4 }}>
+                    <input type="checkbox" checked={boardMine} onChange={(e) => {
+                      setBoardMine(e.target.checked);
+                      void loadBoard(null, false, { query: boardDraft, launcher: e.target.checked ? myAddress : undefined });
+                    }} />
+                    MY LAUNCHES
+                  </label>
+                )}
+                {(boardDraft || boardMine || submitted.query || submitted.launcher) && (
+                  <button type="button" className="t99-btn" onClick={showAllCoins}>SHOW ALL COINS</button>
+                )}
                 {boardIncomplete && <span className="t99-pill warn">LIST MAY BE SLOW — SOME COINS MISSING</span>}
               </div>
-              {boardError && <div className="t99-msg err" role="alert">{boardError}</div>}
-              {boardLoading && board.length === 0 ? (
-                <div className="t99-led t99-led-dim">LOOKING UP NEW COINS…</div>
-              ) : board.length === 0 ? (
-                <div className="t99-led t99-led-dim">
-                  NO COINS FOUND.{" "}
-                  {boardMine && (
-                    <button
-                      type="button"
-                      className="t99-btn"
-                      onClick={() => {
-                        setBoardMine(false);
-                        void loadBoard(null, false);
-                      }}
-                    >
-                      SHOW ALL COINS
-                    </button>
-                  )}{" "}
-                  <button type="button" className="t99-btn" onClick={() => setTab("mint")}>
-                    🪙 CREATE A COIN →
+              {boardError && (
+                <div className="t99-msg err" role="alert">
+                  {boardError}{" "}
+                  <button type="button" className="t99-btn" onClick={() => {
+                    const more = !draftChanged && !!boardCursor;
+                    void loadBoard(more ? boardCursor : null, more);
+                  }}>
+                    {draftChanged ? "SEARCH AGAIN" : "TRY AGAIN"}
                   </button>
                 </div>
+              )}
+              {draftChanged && !boardError && (
+                <div className="t99-msg">Press Search to update the results.</div>
+              )}
+              {boardLoading && board.length === 0 ? (
+                <div className="t99-led" role="status">LOOKING UP COINS…</div>
+              ) : board.length === 0 ? boardError ? null : (
+                <div className="t99-led" role="status">
+                  {submitted.query ? "No coins match this search." : submitted.launcher ? "No launches found for this address." : "No coins listed yet."}
+                </div>
               ) : (
+                <div className="t99-ticker-scroll" role="region" aria-label="Coin results" tabIndex={0}>
                 <table className="t99-ledger">
                   <thead>
                     <tr>
@@ -1234,11 +1266,12 @@ export function App() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
-              {boardCursor && (
+              {boardCursor && !draftChanged && !boardError && (
                 <div className="t99-row" style={{ marginTop: 8 }}>
                   <button type="button" className="t99-btn" disabled={boardLoading} onClick={() => void loadBoard(boardCursor, true)}>
-                    MORE COINS ▼
+                    {boardLoading ? "LOADING…" : "MORE COINS ▼"}
                   </button>
                 </div>
               )}
