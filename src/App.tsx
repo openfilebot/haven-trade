@@ -102,6 +102,59 @@ function ago(iso: string): string {
   return `${Math.floor(hrs / 24)}d`;
 }
 
+function TickerColumns({ children }: { children: React.ReactNode }) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const measure = () => {
+      const left = el.scrollLeft > 1;
+      const right = el.scrollWidth - el.clientWidth - el.scrollLeft > 1;
+      setEdges(old => old.left === left && old.right === right ? old : { left, right });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    el.addEventListener("scroll", measure, { passive: true });
+    measure();
+    return () => {
+      observer.disconnect();
+      el.removeEventListener("scroll", measure);
+    };
+  }, []);
+
+  function move(direction: number) {
+    const el = viewport.current;
+    if (!el) return;
+    const headers = Array.from(el.querySelectorAll("th"));
+    const pinned = getComputedStyle(headers[0]).position === "sticky" ? headers[0].offsetWidth : 0;
+    const start = el.querySelector("table")!.getBoundingClientRect().left;
+    const stops = headers.slice(1).map(cell => cell.getBoundingClientRect().left - start - pinned);
+    const stop = direction > 0
+      ? stops.find(x => x > el.scrollLeft + 2) ?? el.scrollWidth
+      : stops.reverse().find(x => x < el.scrollLeft - 2) ?? 0;
+    el.scrollLeft = Math.max(0, stop);
+  }
+
+  return (
+    <>
+      {(edges.left || edges.right) && (
+        <div className="t99-columns" role="group" aria-label="Browse columns">
+          <button type="button" className="t99-btn" aria-label="Previous column" aria-disabled={!edges.left}
+            onClick={() => edges.left && move(-1)}>◀</button>
+          <span>MORE COLUMNS</span>
+          <button type="button" className="t99-btn" aria-label="Next column" aria-disabled={!edges.right}
+            onClick={() => edges.right && move(1)}>▶</button>
+        </div>
+      )}
+      <div ref={viewport} className="t99-ticker-scroll" role="region" aria-label="Coin results" tabIndex={0}>
+        {children}
+      </div>
+    </>
+  );
+}
+
 export function App() {
   // ---- Haven OS bridge (embedded) or injected wallet (standalone) ----------
   const bridgeRef = useRef<HavenOsBridgeClient | null>(null);
@@ -189,6 +242,7 @@ export function App() {
 
   const signingReady = Boolean(myAddress && !watchOnly);
 
+  const [tabFocus, setTabFocus] = useState<TabId | null>(null);
   const [tab, setTab] = useState<TabId>(() => {
     const t = urlParam("tab");
     if (t === "mint" || t === "trade" || t === "portfolio" || t === "ticker") return t;
@@ -356,6 +410,8 @@ export function App() {
 
   // ---- ticker board ---------------------------------------------------------
   const [board, setBoard] = useState<IndexedLaunch[]>([]);
+  const [focusedRow, setFocusedRow] = useState<string | null>(null);
+  const rowStop = board.some(row => row.tokenAddress === focusedRow) ? focusedRow : board[0]?.tokenAddress;
   const [boardCursor, setBoardCursor] = useState<string | null>(null);
   const [boardIncomplete, setBoardIncomplete] = useState(false);
   const [boardLoading, setBoardLoading] = useState(false);
@@ -1143,7 +1199,34 @@ export function App() {
         </div>
       )}
 
-      <div className="t99-tabs" role="tablist">
+      <div className="t99-tabs" role="tablist" aria-label="Trade 99 sections"
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setTabFocus(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.altKey || e.ctrlKey || e.metaKey) return;
+          const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+          const index = tabs.indexOf(e.target as HTMLButtonElement);
+          if (index < 0) return;
+          const columns = tabs.filter(t => t.offsetTop === tabs[0].offsetTop).length;
+          let next: number;
+          switch (e.key) {
+            case "Home": next = 0; break;
+            case "End": next = tabs.length - 1; break;
+            case "ArrowLeft": next = index - 1; break;
+            case "ArrowRight": next = index + 1; break;
+            case "ArrowUp":
+            case "ArrowDown":
+              if (columns === tabs.length) return;
+              next = index + (e.key === "ArrowUp" ? -columns : columns);
+              break;
+            default: return;
+          }
+          e.preventDefault();
+          // Manual activation: exploring tabs must not switch the panel.
+          tabs[(next + tabs.length) % tabs.length].focus();
+        }}
+      >
         {(
           [
             ["ticker", "📈 TICKER"],
@@ -1158,6 +1241,8 @@ export function App() {
             type="button"
             role="tab"
             aria-selected={tab === id}
+            onFocus={() => setTabFocus(id)}
+            tabIndex={(tabFocus ?? tab) === id ? 0 : -1}
             aria-controls="trade-tabpanel"
             className={`t99-tab${tab === id ? " active" : ""}`}
             onClick={() => setTab(id)}
@@ -1194,7 +1279,12 @@ export function App() {
                   value={boardQuery}
                   onChange={(e) => setBoardQuery(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) void loadBoard(null, false);
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Enter") void loadBoard(null, false);
+                    if (e.key === "ArrowDown" && !draftChanged && board.length > 0) {
+                      e.preventDefault();
+                      bodyRef.current?.querySelector<HTMLTableRowElement>('.t99-ticker-scroll tbody tr')?.focus();
+                    }
                   }}
                 />
                 <button type="button" className="t99-btn navy" disabled={boardLoading && !draftChanged} onClick={() => void loadBoard(null, false)}>
@@ -1235,7 +1325,7 @@ export function App() {
                   {submitted.query ? "No coins match this search." : submitted.launcher ? "No launches found for this address." : "No coins listed yet."}
                 </div>
               ) : (
-                <div className="t99-ticker-scroll" role="region" aria-label="Coin results" tabIndex={0}>
+                <TickerColumns>
                 <table className="t99-ledger">
                   <thead>
                     <tr>
@@ -1249,7 +1339,40 @@ export function App() {
                   </thead>
                   <tbody>
                     {board.map((l) => (
-                      <tr key={l.tokenAddress} tabIndex={0} onClick={() => openTradeFor(l.tokenAddress)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTradeFor(l.tokenAddress); } if (e.key === "ArrowDown") { e.preventDefault(); (e.currentTarget.nextElementSibling as HTMLElement | null)?.focus(); } if (e.key === "ArrowUp") { e.preventDefault(); (e.currentTarget.previousElementSibling as HTMLElement | null)?.focus(); } if (e.key === "Home") { e.preventDefault(); (e.currentTarget.parentElement?.firstElementChild as HTMLElement | null)?.focus(); } if (e.key === "End") { e.preventDefault(); (e.currentTarget.parentElement?.lastElementChild as HTMLElement | null)?.focus(); } }}>
+                      <tr
+                        key={l.tokenAddress}
+                        tabIndex={rowStop === l.tokenAddress ? 0 : -1}
+                        onFocus={() => setFocusedRow(l.tokenAddress)}
+                        onClick={() => openTradeFor(l.tokenAddress)}
+                        onKeyDown={(e) => {
+                          if (e.altKey || e.ctrlKey || e.metaKey) return;
+                          const row = e.currentTarget;
+                          const rows = (row.parentElement as HTMLTableSectionElement).rows;
+                          const index = row.sectionRowIndex;
+                          const step = Math.max(1, Math.floor((bodyRef.current?.clientHeight ?? 0) / row.offsetHeight) - 1);
+                          let next: number;
+                          switch (e.key) {
+                            case "Enter":
+                            case " ":
+                              e.preventDefault();
+                              if (!e.repeat) openTradeFor(l.tokenAddress);
+                              return;
+                            case "Escape":
+                              e.preventDefault();
+                              boardSearchRef.current?.focus();
+                              return;
+                            case "Home": next = 0; break;
+                            case "End": next = rows.length - 1; break;
+                            case "ArrowDown": next = index + 1; break;
+                            case "ArrowUp": next = index - 1; break;
+                            case "PageDown": next = index + step; break;
+                            case "PageUp": next = index - step; break;
+                            default: return;
+                          }
+                          e.preventDefault();
+                          rows[Math.max(0, Math.min(rows.length - 1, next))].focus();
+                        }}
+                      >
                         <td>
                           {l.imageUrl ? (
                             <img src={l.imageUrl} alt="" loading="lazy" decoding="async" style={{ width: 16, height: 16, verticalAlign: "text-bottom", marginRight: 4 }} referrerPolicy="no-referrer" />
@@ -1266,7 +1389,7 @@ export function App() {
                     ))}
                   </tbody>
                 </table>
-                </div>
+                </TickerColumns>
               )}
               {boardCursor && !draftChanged && !boardError && (
                 <div className="t99-row" style={{ marginTop: 8 }}>

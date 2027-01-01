@@ -134,6 +134,11 @@ html {
   border: 2px outset #fff;
   cursor: pointer;
 }
+.t99-tabs .t99-tab:focus-visible {
+  outline: 2px dotted #000;
+  outline-offset: -5px;
+}
+.t99-tabs .t99-tab.active:focus-visible { outline-color: #fff; }
 .t99-tab.active {
   background: #000080;
   color: #fff;
@@ -166,9 +171,21 @@ html {
 @media (max-width: 640px) {
   .t99-grid2 { grid-template-columns: 1fr; }
   .t99-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .t99-tab { padding: 6px 2px; }
+  .t99-tab { padding: 6px 2px; min-height: 38px; }
 }
 
+.t99-columns {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 6px 0;
+  color: #000080;
+  font: bold 11px Tahoma, sans-serif;
+}
+.t99-columns .t99-btn { min-width: 44px; min-height: 34px; }
+.t99-columns .t99-btn[aria-disabled=true] { color: #666; cursor: default; border-style: inset; }
+.t99-columns .t99-btn:focus-visible { outline: 2px dotted #000080; outline-offset: -5px; }
 .t99-ticker-scroll {
   overflow-x: auto;
   overscroll-behavior-x: contain;
